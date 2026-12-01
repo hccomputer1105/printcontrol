@@ -11,14 +11,17 @@ import configparser
 import requests
 import tkinter as tk
 from tkinter import simpledialog, messagebox
+import win32print
 from pysnmp.hlapi import *
 
 SISTEMA_OPERATIVO = platform.system().upper()
 
 if SISTEMA_OPERATIVO == 'WINDOWS':
     import win32print
+    import win32timezone
 elif SISTEMA_OPERATIVO == 'LINUX':
     import cups
+    
 
 # Ruta base compatible con .py y .exe
 if getattr(sys, 'frozen', False):

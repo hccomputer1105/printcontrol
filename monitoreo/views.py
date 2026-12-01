@@ -135,11 +135,14 @@ def lista_impresoras(request):
         return render(request, 'monitoreo/licencia_vencida.html', {'empresa': empresa})
 
     impresoras = Impresora.objects.all() if not empresa else Impresora.objects.filter(empresa=empresa)
+    equipos = Equipo.objects.all() if not empresa else Equipo.objects.filter(empresa=empresa)
+
     return render(request, 'monitoreo/impresoras.html', {
         'seccion_activa': 'impresoras',
         'empresa': empresa,
         'dias_restantes': dias_restantes,
-        'impresoras': impresoras
+        'impresoras': impresoras,
+        'equipos': equipos,
     })
 
 

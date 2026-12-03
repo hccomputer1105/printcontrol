@@ -132,3 +132,47 @@ class RegistroCopia(models.Model):
 
     def __str__(self):
         return f"Copia ({self.cantidad} {self.tipo_copia}) - {self.impresora.nombre_cola}"
+
+class EquipoTecnico3D(models.Model):
+    MARCAS = [
+        ('SHARP', 'Sharp'),
+        ('LEXMARK', 'Lexmark'),
+        ('HP', 'HP'),
+        ('RICOH', 'Ricoh'),
+        ('CANON', 'Canon'),
+        ('OTRA', 'Otra Marca'),
+    ]
+    marca = models.CharField(max_length=20, choices=MARCAS, default='SHARP')
+    modelo = models.CharField(max_length=100, help_text="Ej: BP-70C55 o MX711")
+    descripcion = models.TextField(blank=True, help_text="Descripción general del equipo y tecnología")
+    archivo_glb = models.FileField(upload_to='modelos_3d/', blank=True, null=True, help_text="Opcional: archivo .glb personalizado")
+    activo = models.BooleanField(default=True)
+
+    def __str__(self):
+        return f"{self.get_marca_display()} {self.modelo}"
+
+
+class PiezaTecnica3D(models.Model):
+    CLAVES_PIEZA_3D = [
+        ('ESCANER_ADF', 'Escáner Superior y Alimentador (ADF)'),
+        ('PANEL_TACTIL', 'Panel de Control Táctil / UI'),
+        ('CARTUCHO_TONER', 'Cartucho de Tóner'),
+        ('UNIDAD_IMAGEN', 'Unidad de Imagen / Tambor Fotoconductor (Drum)'),
+        ('UNIDAD_FUSOR', 'Unidad de Fusor (Calor y Presión)'),
+        ('RODILLO_TRANSF', 'Banda / Rodillo de Transferencia'),
+        ('BANDEJA_PAPEL', 'Bandeja de Alimentación y Pick-up Roller'),
+        ('TARJETA_LOGICA', 'Tarjeta Principal / Formatter Board'),
+    ]
+    equipo = models.ForeignKey(EquipoTecnico3D, on_delete=models.CASCADE, related_name='piezas')
+    clave_malla_3d = models.CharField(max_length=30, choices=CLAVES_PIEZA_3D)
+    nombre_pieza = models.CharField(max_length=120, help_text="Ej: Kit de Fusor 110V")
+    numero_parte = models.CharField(max_length=80, blank=True, help_text="Ej: MX-700FU / 40X7743")
+    vida_util_paginas = models.IntegerField(default=100000)
+    funcion = models.TextField(help_text="¿Qué hace esta pieza en el proceso de impresión?")
+    fallas_comunes = models.TextField(blank=True, help_text="Síntomas cuando falla (atascos, manchas, códigos de error)")
+
+    class Meta:
+        unique_together = ('equipo', 'clave_malla_3d')
+
+    def __str__(self):
+        return f"{self.equipo.modelo} - {self.nombre_pieza}"

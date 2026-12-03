@@ -1,3 +1,4 @@
+import json
 from datetime import timedelta
 from django.shortcuts import render, redirect
 from django.contrib.auth.decorators import login_required
@@ -9,7 +10,7 @@ from rest_framework.response import Response
 from rest_framework import status
 
 from empresas.models import Empresa, PerfilUsuario
-from .models import Equipo, Impresora, RegistroImpresion, RegistroCopia
+from .models import Equipo, Impresora, RegistroImpresion, RegistroCopia, EquipoTecnico3D, PiezaTecnica3D
 
 
 def obtener_datos_empresa(user):
@@ -101,30 +102,44 @@ def dashboard(request):
 
     registros = RegistroImpresion.objects.all() if not empresa else RegistroImpresion.objects.filter(empresa=empresa)
     impresoras = Impresora.objects.all() if not empresa else Impresora.objects.filter(empresa=empresa)
+    equipos = Equipo.objects.all() if not empresa else Equipo.objects.filter(empresa=empresa)
     usuarios = PerfilUsuario.objects.all() if not empresa else PerfilUsuario.objects.filter(empresa=empresa)
 
-    total_paginas = registros.filter(estado='IMPRESO').aggregate(total=Sum('paginas'))['total'] or 0
+    total_paginas_bn = registros.filter(estado='IMPRESO', tipo_impresion='BN').aggregate(total=Sum('paginas'))['total'] or 0
+    total_paginas_color = registros.filter(estado='IMPRESO', tipo_impresion='COLOR').aggregate(total=Sum('paginas'))['total'] or 0
     total_bloqueados = registros.exclude(estado='IMPRESO').count()
     costo_total_mes = registros.filter(estado='IMPRESO').aggregate(total=Sum('costo_total'))['total'] or 0
 
-    consumo_impresoras = registros.filter(estado='IMPRESO').values('impresora__nombre_cola').annotate(
-        total=Sum('paginas')
-    ).order_by('-total')[:6]
+    consumo_impresoras = list(
+        registros.filter(estado='IMPRESO')
+        .values('impresora__nombre_cola')
+        .annotate(total=Sum('paginas'))
+        .order_by('-total')[:6]
+    )
+    etiquetas_impresoras = [c['impresora__nombre_cola'] or 'Desconocida' for c in consumo_impresoras]
+    valores_impresoras = [c['total'] or 0 for c in consumo_impresoras]
 
     alertas_toner = calcular_alertas_predictivas_toner(impresoras)
+
+    # Priorizar en tarjetas SNMP las impresoras que tienen IP de red configurada
+    impresoras_red = impresoras.exclude(ip_impresora__isnull=True).exclude(ip_impresora='')
+    impresoras_lista = impresoras_red if impresoras_red.exists() else impresoras
 
     return render(request, 'monitoreo/dashboard.html', {
         'seccion_activa': 'dashboard',
         'empresa': empresa,
         'dias_restantes': dias_restantes,
-        'total_paginas': total_paginas,
+        'total_paginas_bn': total_paginas_bn,
+        'total_paginas_color': total_paginas_color,
         'total_bloqueados': total_bloqueados,
+        'total_impresoras': impresoras.count(),
+        'total_equipos': equipos.count(),
         'costo_total_mes': costo_total_mes,
-        'impresoras_activas': impresoras.filter(estado='ONLINE').count(),
-        'ultimos_registros': registros[:12],
-        'consumo_impresoras': list(consumo_impresoras),
-        'usuarios': usuarios[:8],
+        'impresoras_lista': impresoras_lista[:9],
+        'usuarios_cuotas': usuarios[:10],
         'alertas_toner': alertas_toner,
+        'etiquetas_impresoras': etiquetas_impresoras,
+        'valores_impresoras': valores_impresoras,
     })
 
 
@@ -230,31 +245,45 @@ def sincronizar_equipo(request):
 
     for imp in request.data.get('impresoras', []):
         nombre_cola = imp.get('nombre')
-        copias_bn_actual = int(imp.get('copias_bn', 0))
-        copias_color_actual = int(imp.get('copias_color', 0))
+        ip_imp = imp.get('ip_impresora')
+        contador_total_actual = int(imp.get('contador_total', 0) or 0)
+        copias_bn_actual = int(imp.get('copias_bn', 0) or 0)
+        copias_color_actual = int(imp.get('copias_color', 0) or 0)
 
         imp_existente = Impresora.objects.filter(empresa=empresa, equipo=equipo, nombre_cola=nombre_cola).first()
         if imp_existente:
-            if copias_bn_actual > imp_existente.contador_copias_bn and imp_existente.contador_copias_bn > 0:
-                nuevas_bn = copias_bn_actual - imp_existente.contador_copias_bn
-                RegistroCopia.objects.create(
-                    empresa=empresa,
-                    impresora=imp_existente,
-                    usuario_panel=imp.get('ultimo_usuario_copia') or 'Panel Físico (Multifuncional)',
-                    cantidad=nuevas_bn,
-                    tipo_copia='BN',
-                    costo_total=round(nuevas_bn * float(empresa.costo_pagina_bn), 2)
-                )
-            if copias_color_actual > imp_existente.contador_copias_color and imp_existente.contador_copias_color > 0:
-                nuevas_col = copias_color_actual - imp_existente.contador_copias_color
-                RegistroCopia.objects.create(
-                    empresa=empresa,
-                    impresora=imp_existente,
-                    usuario_panel=imp.get('ultimo_usuario_copia') or 'Panel Físico (Multifuncional)',
-                    cantidad=nuevas_col,
-                    tipo_copia='COLOR',
-                    costo_total=round(nuevas_col * float(empresa.costo_pagina_color), 2)
-                )
+            # Solo registrar copias físicas desde una cola por IP para no duplicar si 3 PCs ven la misma impresora
+            ya_registrada_en_otra_cola = (
+                ip_imp and Impresora.objects.filter(empresa=empresa, ip_impresora=ip_imp)
+                .exclude(id=imp_existente.id)
+                .filter(id__lt=imp_existente.id)
+                .exists()
+            )
+
+            if not ya_registrada_en_otra_cola:
+                if copias_bn_actual > imp_existente.contador_copias_bn and imp_existente.contador_copias_bn >= 0:
+                    nuevas_bn = copias_bn_actual - imp_existente.contador_copias_bn
+                    if imp_existente.contador_copias_bn > 0 or nuevas_bn <= 200:
+                        RegistroCopia.objects.create(
+                            empresa=empresa,
+                            impresora=imp_existente,
+                            usuario_panel=imp.get('ultimo_usuario_copia') or 'Panel Físico (Multifuncional)',
+                            cantidad=nuevas_bn,
+                            tipo_copia='BN',
+                            costo_total=round(nuevas_bn * float(empresa.costo_pagina_bn), 2)
+                        )
+
+                if copias_color_actual > imp_existente.contador_copias_color and imp_existente.contador_copias_color >= 0:
+                    nuevas_col = copias_color_actual - imp_existente.contador_copias_color
+                    if imp_existente.contador_copias_color > 0 or nuevas_col <= 200:
+                        RegistroCopia.objects.create(
+                            empresa=empresa,
+                            impresora=imp_existente,
+                            usuario_panel=imp.get('ultimo_usuario_copia') or 'Panel Físico (Multifuncional)',
+                            cantidad=nuevas_col,
+                            tipo_copia='COLOR',
+                            costo_total=round(nuevas_col * float(empresa.costo_pagina_color), 2)
+                        )
 
         Impresora.objects.update_or_create(
             empresa=empresa,
@@ -264,9 +293,9 @@ def sincronizar_equipo(request):
                 'marca': detectar_marca_automatica(nombre_cola),
                 'modelo': imp.get('modelo_snmp', ''),
                 'puerto_o_ip': imp.get('puerto', ''),
-                'ip_impresora': imp.get('ip_impresora'),
+                'ip_impresora': ip_imp,
                 'numero_serie': imp.get('serial', ''),
-                'contador_total_fabrica': imp.get('contador_total', 0),
+                'contador_total_fabrica': contador_total_actual,
                 'contador_copias_bn': copias_bn_actual,
                 'contador_copias_color': copias_color_actual,
                 'toner_negro': imp.get('toner_negro', -1),
@@ -339,7 +368,7 @@ def validar_y_registrar_impresion(request):
     equipo = Equipo.objects.filter(empresa=empresa, nombre_host=nombre_host).first()
     impresora = Impresora.objects.filter(empresa=empresa, equipo=equipo, nombre_cola=nombre_impresora).first()
 
-    # 1. AUTO-DESCUBRIMIENTO DEL USUARIO (Siempre registrar al usuario aunque luego se bloquee)
+    # 1. AUTO-DESCUBRIMIENTO DEL USUARIO
     user_django, _ = User.objects.get_or_create(
         username=f"{empresa.id}_{usuario_so}",
         defaults={'is_active': False}
@@ -354,7 +383,6 @@ def validar_y_registrar_impresion(request):
     )
     depto = perfil.departamento
 
-    # Si la impresora tiene el control desactivado (ej. RRHH), pasa libre sin restricciones
     if impresora and not impresora.control_activo:
         return Response({"permitir": True, "motivo": "Impresora sin control activo (paso libre)"})
 
@@ -421,7 +449,7 @@ def validar_y_registrar_impresion(request):
             )
             return Response({"permitir": False, "motivo": f"Cuota B/N del departamento '{depto.nombre}' excedida."})
 
-    # 5. VALIDACIÓN DE CUOTA GENERAL MIXTA (B/N + COLOR COMBINADOS)
+    # 5. VALIDACIÓN DE CUOTA GENERAL MIXTA
     total_usado_usuario = perfil.impresiones_bn_mes + perfil.impresiones_color_mes
     if perfil.limite_total_mensual > 0 and (total_usado_usuario + paginas) > perfil.limite_total_mensual:
         RegistroImpresion.objects.create(
@@ -434,7 +462,7 @@ def validar_y_registrar_impresion(request):
             "motivo": f"Cuota General Mixta excedida ({total_usado_usuario}/{perfil.limite_total_mensual} págs)."
         })
 
-    # 6. VALIDACIÓN DE CUOTA INDIVIDUAL (B/N Y COLOR SEPARADOS)
+    # 6. VALIDACIÓN DE CUOTA INDIVIDUAL
     if tipo_impresion == 'COLOR':
         if perfil.limite_color_mensual > 0 and (perfil.impresiones_color_mes + paginas) > perfil.limite_color_mensual:
             RegistroImpresion.objects.create(
@@ -479,3 +507,93 @@ def validar_y_registrar_impresion(request):
         })
 
     return Response({"permitir": True, "requiere_pin": False, "motivo": "Aprobado"})
+
+
+# ==================== ACADEMIA / VISOR TÉCNICO 3D ====================
+
+@login_required
+def visor_tecnico_3d(request):
+    empresa, vigente, dias_restantes = obtener_datos_empresa(request.user)
+    if not vigente:
+        return render(request, 'monitoreo/licencia_vencida.html', {'empresa': empresa})
+
+    catalogo_inicial = [
+        ('SHARP', 'BP-70C55', 'Multifuncional láser color A3 de alta producción (55 ppm) con finalizador y cajón lateral.', [
+            ('ESCANER_ADF', 'Alimentador Automático Duplex (DSPF)', 'MX-700DSPF', 200000, 'Escanea ambas caras en una sola pasada mediante sensores CIS.', 'Rayas verticales al copiar (limpiar cristal estrecho), atascos de originales.'),
+            ('CARTUCHO_TONER', 'Cartucho de Tóner (K/C/M/Y)', 'BP-GT70BA / CA / MA / YA', 40000, 'Suministra el polvo de tóner hacia la unidad de revelado.', 'Impresión tenue, mensaje de tóner vacío o código de error de detección.'),
+            ('UNIDAD_IMAGEN', 'Unidad de Cilindro / Tambor (Drum)', 'BP-DR70SA', 150000, 'Recibe la imagen láser electrostática y transfiere el tóner al papel.', 'Líneas repetitivas cada 94 mm, fondo grisáceo en toda la hoja.'),
+            ('UNIDAD_FUSOR', 'Unidad de Fusor (110V)', 'BP-FU70A', 250000, 'Fija el tóner al papel mediante calor (180°C) y presión de rodillos.', 'Tóner se desprende al pasar el dedo, atascos en salida, error H2/H3/H4.'),
+            ('RODILLO_TRANSF', 'Banda de Transferencia Primaria', 'BP-TR70A', 200000, 'Transfiere los 4 colores superpuestos antes de pasar al papel.', 'Desfase de colores (registro), manchas repetitivas en el reverso.'),
+            ('BANDEJA_PAPEL', '4 Gavetas + Cajón Alta Capacidad', 'BP-DE12 / LC10', 100000, 'Alimentación múltiple A4/A3 y gran capacidad lateral.', 'Atasco en bandeja sin que la hoja suba, toma varias hojas juntas.'),
+            ('PANEL_TACTIL', 'Panel Táctil LCD 10.1" Inclinable', 'BP-PN70UI', 500000, 'Interfaz de usuario, liberación de trabajos y modo de servicio.', 'Pantalla no responde al tacto o queda en negro al encender.'),
+            ('TARJETA_LOGICA', 'Tarjeta Principal MFP / Controladora', 'BP-MB70A', 500000, 'Procesa trabajos PCL6/PS, red Ethernet, SNMP y memoria.', 'No responde ping, errores de sistema o reinicios aleatorios.'),
+        ]),
+        ('SHARP', 'BP-22C25', 'Multifuncional láser color A3 compacta de oficina (25 ppm) con 4 bandejas.', [
+            ('ESCANER_ADF', 'Alimentador Reverso RSPF', 'BP-RP10', 120000, 'Escáner de alimentación reversible para originales A4/A3.', 'Atascos en inversión de hoja o líneas en cristal de lectura.'),
+            ('CARTUCHO_TONER', 'Tóner Color Compacto (K/C/M/Y)', 'BP-GT20BA / CA / MA / YA', 18000, 'Cartuchos frontales de fácil extracción bajo la tapa.', 'Mensaje de tóner agotado o baja densidad de color.'),
+            ('UNIDAD_IMAGEN', 'Unidad de Tambor Fotoconductor', 'BP-DR20SA', 80000, 'Forma la imagen latente para transferencia electrostática.', 'Manchas periódicas o fondo sombreado en copias.'),
+            ('UNIDAD_FUSOR', 'Unidad de Fusor Compacta 110V', 'BP-FU20A', 150000, 'Sella el tóner mediante rodillo térmico y de presión.', 'Atasco en salida interna central o código de temperatura H2/H4.'),
+            ('RODILLO_TRANSF', 'Unidad Banda de Transferencia', 'BP-TR20A', 120000, 'Transporta el papel y transfiere los 4 colores.', 'Registro desalineado entre cian, magenta y amarillo.'),
+            ('BANDEJA_PAPEL', '4 Bandejas Frontales A4/A3/A5', 'BP-DE13', 100000, 'Bandejas inferiores con rodillos pick-up y separación.', 'Error de alimentación en bandeja 1 a 4.'),
+            ('PANEL_TACTIL', 'Panel Táctil Color 7"', 'BP-PN22UI', 300000, 'Pantalla táctil frontal con botones Home y estado de tóner.', 'Táctil descalibrado o pantalla apagada.'),
+            ('TARJETA_LOGICA', 'Controladora Principal BP-22', 'BP-MB22A', 400000, 'Placa base de red, impresión PCL6 y escaneo SMB/FTP.', 'Fallo de red o reinicios en arranque.'),
+        ]),
+        ('LEXMARK', 'MX711', 'Multifuncional láser monocromática departamental de alto volumen (65 ppm).', [
+            ('ESCANER_ADF', 'Escáner DADF Dúplex de Una Pasada', '40X7710', 150000, 'Digitaliza documentos a doble cara hacia correo, red o copia.', 'Atasco en cubierta superior del ADF o imagen inclinada.'),
+            ('CARTUCHO_TONER', 'Cartucho de Tóner Extra Alto Rendimiento', '62D4X00', 45000, 'Depósito de tóner monocromático con chip inteligente.', 'Error 88.xx reemplazar cartucho o impresión con franjas blancas.'),
+            ('UNIDAD_IMAGEN', 'Unidad de Imagen (Imaging Unit)', '52D0Z00', 100000, 'Contiene el fotoconductor OPC y rodillo de carga.', 'Puntos negros repetitivos, error 84.xx unidad de imagen agotada.'),
+            ('UNIDAD_FUSOR', 'Kit de Mantenimiento / Fusor 110V', '40X7743', 200000, 'Calienta y sella el tóner sobre el papel al salir.', 'Error 920.xx (Fuser Error), arrugas en el papel o atasco en área C.'),
+            ('RODILLO_TRANSF', 'Rodillo de Transferencia', '40X7582', 150000, 'Aplica carga positiva detrás del papel para atraer el tóner.', 'Impresión muy clara en un lado de la hoja o manchas en bordes.'),
+            ('BANDEJA_PAPEL', 'Bandeja Estándar + Gaveta Opcional 550h', '40X7593', 100000, 'Arrastra el papel desde las gavetas inferiores blancas.', 'Error 200.xx Paper Jam en bandeja, patinaje de hojas.'),
+            ('PANEL_TACTIL', 'Panel Operador e-Task 7" + Teclado', '40X7730', 500000, 'Pantalla táctil con teclado numérico físico lateral.', 'Error de comunicación con el panel o pantalla congelada.'),
+            ('TARJETA_LOGICA', 'System Board / Tarjeta Madre', '40X7755', 500000, 'Controla motores, sensores, puerto USB y tarjeta de red.', 'Error 900.xx Firmware/Hardware, no enciende interfaz de red.'),
+        ]),
+    ]
+
+    for marca, modelo, desc, piezas in catalogo_inicial:
+        eq, _ = EquipoTecnico3D.objects.get_or_create(
+            marca=marca,
+            modelo=modelo,
+            defaults={'descripcion': desc, 'activo': True}
+        )
+        for clave, nombre, part, vida, func, fallas in piezas:
+            PiezaTecnica3D.objects.get_or_create(
+                equipo=eq,
+                clave_malla_3d=clave,
+                defaults={
+                    'nombre_pieza': nombre,
+                    'numero_parte': part,
+                    'vida_util_paginas': vida,
+                    'funcion': func,
+                    'fallas_comunes': fallas
+                }
+            )
+
+    equipos_3d = EquipoTecnico3D.objects.filter(activo=True).prefetch_related('piezas')
+    datos_json = {}
+    for eq in equipos_3d:
+        datos_json[str(eq.id)] = {
+            'id': eq.id,
+            'marca': eq.get_marca_display(),
+            'modelo': eq.modelo,
+            'descripcion': eq.descripcion,
+            'glb_url': eq.archivo_glb.url if eq.archivo_glb else '',
+            'piezas': {
+                p.clave_malla_3d: {
+                    'nombre': p.nombre_pieza,
+                    'numero_parte': p.numero_parte or 'N/D',
+                    'vida_util': f"{p.vida_util_paginas:,} págs",
+                    'funcion': p.funcion,
+                    'fallas': p.fallas_comunes or 'Sin fallas registradas.',
+                }
+                for p in eq.piezas.all()
+            }
+        }
+
+    return render(request, 'monitoreo/visor_3d.html', {
+        'seccion_activa': 'visor_3d',
+        'empresa': empresa,
+        'dias_restantes': dias_restantes,
+        'equipos_3d': equipos_3d,
+        'datos_3d_json': json.dumps(datos_json),
+    })

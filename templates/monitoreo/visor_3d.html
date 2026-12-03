@@ -1,0 +1,982 @@
+{% extends 'base.html' %}
+{% block titulo_pagina %}Academia Técnica 3D — Partes, Diagnóstico y Certificación{% endblock %}
+{% block contenido %}
+
+<style>
+    .pin-3d {
+        position: absolute;
+        width: 26px;
+        height: 26px;
+        margin-left: -13px;
+        margin-top: -13px;
+        border-radius: 50%;
+        background: rgba(14, 165, 233, 0.92);
+        border: 2px solid #ffffff;
+        color: #ffffff;
+        font-size: 12px;
+        font-weight: 700;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        box-shadow: 0 2px 8px rgba(0,0,0,0.6);
+        transition: transform 0.15s ease, background 0.15s ease;
+        user-select: none;
+        z-index: 5;
+    }
+    .pin-3d:hover, .pin-3d.activo {
+        transform: scale(1.28);
+        background: #f59e0b;
+        color: #0f172a;
+        z-index: 10;
+    }
+    .pin-3d.sospechoso {
+        background: #ef4444;
+        animation: pulsoAlerta 1s infinite;
+    }
+    @keyframes pulsoAlerta {
+        0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.8); }
+        70% { box-shadow: 0 0 0 12px rgba(239, 68, 68, 0); }
+        100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+    }
+</style>
+
+<!-- BARRA SUPERIOR DE CONTROLES -->
+<div class="card border-0 shadow-sm p-3 mb-3">
+    <div class="row g-2 align-items-end">
+        <div class="col-md-4">
+            <label class="form-label small fw-bold text-muted mb-1">1. Equipo / Multifuncional:</label>
+            <select id="selectorEquipo" class="form-select form-select-sm fw-bold">
+                {% for eq in equipos_3d %}
+                    <option value="{{ eq.id }}">{{ eq.get_marca_display }} — {{ eq.modelo }}</option>
+                {% endfor %}
+            </select>
+        </div>
+
+        <div class="col-md-4">
+            <label class="form-label small fw-bold text-muted mb-1">2. Buscador de Falla o Código de Error:</label>
+            <div class="input-group input-group-sm">
+                <span class="input-group-text bg-white">🔎</span>
+                <input type="text" id="inputBuscarFalla" class="form-control" placeholder="Ej: H4, 920, atasco, rayas, tenue...">
+                <button id="btnLimpiarBusqueda" class="btn btn-outline-secondary" type="button">✕</button>
+            </div>
+        </div>
+
+        <div class="col-md-4 d-flex flex-wrap gap-1 justify-content-md-end mt-2 mt-md-0">
+            <button id="btnModoQuiz" class="btn btn-sm btn-success fw-bold">
+                🎓 Modo Evaluación
+            </button>
+            <button id="btnResetCamara" class="btn btn-sm btn-outline-secondary">
+                🎯 Centrar
+            </button>
+        </div>
+    </div>
+
+    <!-- Barra secundaria de simulación 3D -->
+    <div class="d-flex flex-wrap gap-2 mt-2 pt-2 border-top">
+        <button id="btnRayosX" class="btn btn-sm btn-outline-info fw-semibold active">
+            🔍 Rayos X (Carcasa)
+        </button>
+        <button id="btnExplosion" class="btn btn-sm btn-outline-warning text-dark fw-semibold">
+            💥 Vista Explosionada
+        </button>
+        <button id="btnRutaPapel" class="btn btn-sm btn-outline-primary fw-semibold">
+            📄 Simular Ruta del Papel
+        </button>
+        <button id="btnTogglePines" class="btn btn-sm btn-outline-dark fw-semibold active">
+            📍 Pines Numerados (1-8)
+        </button>
+    </div>
+</div>
+
+<!-- BANNER MODO QUIZ (Oculto por defecto) -->
+<div id="panelQuiz" class="alert alert-success border-success shadow-sm d-none mb-3">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div>
+            <span class="badge bg-dark me-2" id="quizContador">Pregunta 1</span>
+            <strong class="text-dark">Diagnóstico de Campo:</strong>
+            <span id="quizEnunciado" class="ms-1 text-dark">...</span>
+        </div>
+        <div class="d-flex align-items-center gap-2">
+            <span class="badge bg-primary fs-6" id="quizPuntaje">Aciertos: 0 / 0</span>
+            <button id="btnSiguienteQuiz" class="btn btn-sm btn-dark">Siguiente Caso →</button>
+        </div>
+    </div>
+    <div id="quizFeedback" class="small fw-bold mt-2 d-none"></div>
+</div>
+
+<div class="row g-3">
+    <!-- LIENZO 3D INTERACTIVO -->
+    <div class="col-lg-8">
+        <div class="card border-0 shadow-sm overflow-hidden position-relative" style="height: 560px; background: radial-gradient(circle at center, #1e293b 0%, #090d16 100%);">
+            <div class="position-absolute top-0 start-0 p-3 text-white" style="pointer-events: none; z-index: 4;">
+                <span class="badge bg-info text-dark mb-1" id="badgeMarca">SHARP</span>
+                <h5 class="fw-bold mb-0" id="tituloModelo">BP-70C55</h5>
+                <small class="text-light opacity-75">Clic en pieza o pin para enfocar • Arrastra para rotar • Rueda para zoom</small>
+            </div>
+
+            <!-- Leyenda ruta del papel (visible solo al simular) -->
+            <div id="leyendaRutaPapel" class="position-absolute bottom-0 start-0 m-3 px-3 py-2 rounded bg-dark bg-opacity-75 text-white small d-none" style="z-index: 4; pointer-events: none;">
+                <span class="text-info fw-bold">1. Alimentación</span> →
+                <span class="text-warning fw-bold">2. Imagen/Tóner</span> →
+                <span class="text-danger fw-bold">3. Fusión Térmica</span> →
+                <span class="text-success fw-bold">4. Salida</span>
+            </div>
+
+            <!-- Capa de Pines Flotantes HTML -->
+            <div id="capaPines" class="position-absolute top-0 start-0 w-100 h-100" style="pointer-events: none; overflow: hidden;"></div>
+
+            <!-- Canvas WebGL -->
+            <div id="contenedor3D" class="w-100 h-100"></div>
+        </div>
+
+        <!-- Botones rápidos de piezas debajo del visor -->
+        <div class="card border-0 shadow-sm p-2 mt-2">
+            <div class="d-flex flex-wrap gap-1 justify-content-center" id="barraPiezasRapidas"></div>
+        </div>
+    </div>
+
+    <!-- PANEL LATERAL: FICHA TÉCNICA DE INGENIERÍA -->
+    <div class="col-lg-4">
+        <div class="card border-0 shadow-sm p-3 h-100 d-flex flex-column">
+            <div class="border-bottom pb-2 mb-3">
+                <div class="d-flex justify-content-between align-items-center mb-1">
+                    <span class="badge bg-primary">Ficha Técnica de Servicio</span>
+                    <span class="badge bg-secondary font-monospace" id="piezaIndiceBadge">#-</span>
+                </div>
+                <h5 class="fw-bold text-dark mb-0" id="piezaNombre">Selecciona una pieza en el 3D</h5>
+            </div>
+
+            <div id="detallePieza" class="d-none flex-grow-1">
+                <div class="bg-light rounded p-2 mb-3 border">
+                    <div class="d-flex justify-content-between small mb-1">
+                        <span class="text-muted">Número de Parte (P/N):</span>
+                        <strong class="text-primary font-monospace" id="piezaPN">-</strong>
+                    </div>
+                    <div class="d-flex justify-content-between small mb-1">
+                        <span class="text-muted">Vida Útil Estimada:</span>
+                        <strong class="text-success" id="piezaVida">-</strong>
+                    </div>
+                    <div class="d-flex justify-content-between small">
+                        <span class="text-muted">Tiempo Est. Cambio:</span>
+                        <strong class="text-dark" id="piezaTiempo">-</strong>
+                    </div>
+                </div>
+
+                <h6 class="fw-bold small text-uppercase text-secondary mb-1">⚙️ Función en el Proceso</h6>
+                <p class="small text-dark mb-3" id="piezaFuncion">-</p>
+
+                <h6 class="fw-bold small text-uppercase text-danger mb-1">⚠️ Fallas Comunes y Códigos</h6>
+                <div class="alert alert-danger bg-danger bg-opacity-10 border-danger small py-2 mb-3" id="piezaFallas">-</div>
+
+                <h6 class="fw-bold small text-uppercase text-primary mb-1">🛠️ Protocolo de Mantenimiento</h6>
+                <ul class="small text-dark ps-3 mb-0" id="piezaChecklist"></ul>
+            </div>
+
+            <div id="placeholderPieza" class="text-center text-muted my-auto py-5">
+                <div class="fs-1 mb-2">🖱️</div>
+                <p class="small mb-2">Haz clic sobre cualquier <strong>pin numerado</strong> o componente del modelo 3D para enfocar la cámara y ver su ficha técnica.</p>
+                <p class="small text-secondary mb-0">También puedes escribir un síntoma o código de error arriba para localizar la pieza sospechosa.</p>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Three.js, OrbitControls y GLTFLoader -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+
+<script>
+const CATALOGO_3D = {{ datos_3d_json|safe }};
+
+// Protocolos técnicos complementarios por clave de componente
+const PROTOCOLOS_SERVICIO = {
+    'BANDEJA_PAPEL': {
+        tiempo: '10 - 15 min',
+        pasos: [
+            'Extraer completamente la gaveta de papel.',
+            'Limpiar rodillos pick-up, feed y retard con paño sin pelusa humedecido en agua destilada o restaurador de caucho.',
+            'Verificar desgaste de las estrías de goma y tensión del embrague separador.'
+        ]
+    },
+    'TARJETA_LOGICA': {
+        tiempo: '25 - 40 min',
+        pasos: [
+            'Apagar el equipo y desconectar el cable de alimentación AC.',
+            'Usar pulsera antiestática ESD antes de tocar la placa.',
+            'Respaldar configuración NVRAM/red y verificar firmware tras el reemplazo.'
+        ]
+    },
+    'RODILLO_TRANSF': {
+        tiempo: '15 - 20 min',
+        pasos: [
+            'Abrir puerta lateral derecha con el equipo apagado.',
+            'Liberar seguros azules/verdes de la banda o rodillo de transferencia sin tocar la superficie.',
+            'Ejecutar calibración automática de registro de color tras instalar.'
+        ]
+    },
+    'UNIDAD_IMAGEN': {
+        tiempo: '10 - 15 min',
+        pasos: [
+            'No exponer el cilindro fotoconductor (OPC) a la luz directa por más de 2 minutos.',
+            'Limpiar el cristal de la unidad láser con el bastoncillo limpiador integrado.',
+            'Inicializar contador de vida de tambor en modo simulación/servicio.'
+        ]
+    },
+    'CARTUCHO_TONER': {
+        tiempo: '2 - 5 min',
+        pasos: [
+            'Agitar suavemente el cartucho nuevo 5 veces en horizontal antes de retirar el sello.',
+            'Verificar que el chip electrónico esté limpio y haga contacto firme.',
+            'Comprobar giro libre del sinfín de suministro de tóner.'
+        ]
+    },
+    'UNIDAD_FUSOR': {
+        tiempo: '15 - 25 min',
+        pasos: [
+            'PRECAUCIÓN: Esperar al menos 15 minutos a que el fusor baje de 180°C.',
+            'Retirar tornillos imperdibles posteriores y desconectar arnés de potencia/termistor.',
+            'Resetear contador de fusor y código de error térmico (ej. Sim 14 en Sharp / Config Menu en Lexmark).'
+        ]
+    },
+    'ESCANER_ADF': {
+        tiempo: '15 - 30 min',
+        pasos: [
+            'Limpiar el cristal estrecho de lectura (Slit Glass) con alcohol isopropílico para eliminar rayas verticales.',
+            'Inspeccionar almohadilla de separación y rodillos de arrastre del ADF.',
+            'Calibrar sensores de registro de original si la imagen sale inclinada.'
+        ]
+    },
+    'PANEL_TACTIL': {
+        tiempo: '20 - 30 min',
+        pasos: [
+            'Desmontar cubiertas plásticas del brazo articulado con herramienta plástica.',
+            'Verificar continuidad en el cable plano LVDS/USB y alimentación de retroiluminación.',
+            'Ejecutar calibración de matriz táctil desde el menú de diagnóstico.'
+        ]
+    }
+};
+
+const contenedor = document.getElementById('contenedor3D');
+const capaPines = document.getElementById('capaPines');
+const escena = new THREE.Scene();
+const camara = new THREE.PerspectiveCamera(40, contenedor.clientWidth / contenedor.clientHeight, 0.1, 1000);
+camara.position.set(5.6, 4.3, 6.6);
+
+const renderizador = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderizador.setSize(contenedor.clientWidth, contenedor.clientHeight);
+renderizador.setPixelRatio(window.devicePixelRatio);
+contenedor.appendChild(renderizador.domElement);
+
+const controles = new THREE.OrbitControls(camara, renderizador.domElement);
+controles.enableDamping = true;
+controles.target.set(0, 1.65, 0);
+
+// Iluminación estudio CAD
+escena.add(new THREE.AmbientLight(0xffffff, 0.78));
+const luzPrincipal = new THREE.DirectionalLight(0xffffff, 0.85);
+luzPrincipal.position.set(6, 12, 8);
+escena.add(luzPrincipal);
+const luzContra = new THREE.DirectionalLight(0x38bdf8, 0.35);
+luzContra.position.set(-7, 5, -6);
+escena.add(luzContra);
+
+const grid = new THREE.GridHelper(12, 16, 0x334155, 0x1e293b);
+escena.add(grid);
+
+function crearMallaCAD(geometria, colorHex, opciones = {}) {
+    const material = new THREE.MeshStandardMaterial({
+        color: colorHex,
+        roughness: opciones.roughness ?? 0.45,
+        metalness: opciones.metalness ?? 0.12,
+        transparent: opciones.transparent ?? false,
+        opacity: opciones.opacity ?? 1.0,
+        depthWrite: opciones.depthWrite ?? true,
+    });
+    const mesh = new THREE.Mesh(geometria, material);
+
+    if (opciones.bordes !== false) {
+        const edges = new THREE.EdgesGeometry(geometria);
+        const lineMat = new THREE.LineBasicMaterial({
+            color: opciones.colorBorde ?? 0x0f172a,
+            transparent: true,
+            opacity: opciones.opacidadBorde ?? 0.50
+        });
+        mesh.add(new THREE.LineSegments(edges, lineMat));
+    }
+    return mesh;
+}
+
+const grupoEnsamblaje = new THREE.Group();
+escena.add(grupoEnsamblaje);
+
+// Hoja animada para simulación de ruta del papel
+const hojaPapelMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(0.95, 0.015, 1.15),
+    new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xca8a04, emissiveIntensity: 0.35 })
+);
+hojaPapelMesh.visible = false;
+escena.add(hojaPapelMesh);
+
+let piezasInteractivas = [];
+let pinesDOM = [];
+let materialesCarcasa = [];
+let modoExplosion = false;
+let modoRayosX = true;
+let mostrarPines = true;
+let simularPapel = false;
+let progresoPapel = 0;
+let piezaSeleccionada = null;
+let modeloGLBActual = null;
+let piezasSospechosas = new Set();
+
+// Animación suave de cámara (Fly-To)
+let destinoCamara = null;
+let destinoTarget = null;
+
+function limpiarEnsamblaje() {
+    while (grupoEnsamblaje.children.length > 0) {
+        grupoEnsamblaje.remove(grupoEnsamblaje.children[0]);
+    }
+    piezasInteractivas = [];
+    materialesCarcasa = [];
+    capaPines.innerHTML = '';
+    pinesDOM = [];
+    document.getElementById('barraPiezasRapidas').innerHTML = '';
+}
+
+function registrarPieza(grupo, clave, label, posNormal, posExplosion) {
+    const indice = piezasInteractivas.length + 1;
+    grupo.position.set(...posNormal);
+    grupo.userData = {
+        indice,
+        clave,
+        label,
+        posNormal: new THREE.Vector3(...posNormal),
+        posExplosion: new THREE.Vector3(...posExplosion),
+    };
+    grupo.traverse(child => {
+        if (child.isMesh) {
+            child.userData.clavePadre = clave;
+        }
+    });
+    grupoEnsamblaje.add(grupo);
+    piezasInteractivas.push(grupo);
+
+    // Botón rápido inferior
+    const btn = document.createElement('button');
+    btn.className = 'btn btn-sm btn-outline-dark';
+    btn.innerHTML = `<span class="badge bg-secondary me-1">${indice}</span>${label}`;
+    btn.dataset.clave = clave;
+    btn.onclick = () => manejarSeleccionPieza(clave, true);
+    document.getElementById('barraPiezasRapidas').appendChild(btn);
+
+    // Pin flotante HTML en 3D
+    const pin = document.createElement('div');
+    pin.className = 'pin-3d';
+    pin.textContent = indice;
+    pin.title = `${indice}. ${label}`;
+    pin.style.pointerEvents = 'auto';
+    pin.onclick = (e) => {
+        e.stopPropagation();
+        manejarSeleccionPieza(clave, true);
+    };
+    capaPines.appendChild(pin);
+    pinesDOM.push({ el: pin, grupo, clave });
+}
+
+function agregarInternos(escalaX, escalaZ, yBase, esColor) {
+    // Tarjeta Lógica verde lateral
+    const grupoTarjeta = new THREE.Group();
+    grupoTarjeta.add(crearMallaCAD(new THREE.BoxGeometry(0.10, 0.95, 1.35 * escalaZ), 0x10b981));
+    const chip = crearMallaCAD(new THREE.BoxGeometry(0.05, 0.24, 0.24), 0x064e3b);
+    chip.position.set(-0.06, 0.1, 0);
+    grupoTarjeta.add(chip);
+    registrarPieza(grupoTarjeta, 'TARJETA_LOGICA', 'Tarjeta Lógica', [-0.95 * escalaX, yBase + 0.55, -0.05], [-2.15 * escalaX, yBase + 0.55, -0.05]);
+
+    // Banda / Rodillo de Transferencia
+    const grupoTransf = new THREE.Group();
+    grupoTransf.add(crearMallaCAD(new THREE.BoxGeometry(1.65 * escalaX, 0.14, 1.45 * escalaZ), 0x475569));
+    registrarPieza(grupoTransf, 'RODILLO_TRANSF', 'Transferencia', [0, yBase + 0.15, 0], [0, yBase + 0.05, 0]);
+
+    // Unidad de Imagen / Tambor (Cian)
+    const grupoImagen = new THREE.Group();
+    const drum = crearMallaCAD(new THREE.CylinderGeometry(0.19, 0.19, 1.60 * escalaX, 24), 0x06b6d4);
+    drum.rotation.z = Math.PI / 2;
+    grupoImagen.add(drum);
+    registrarPieza(grupoImagen, 'UNIDAD_IMAGEN', 'Unidad Imagen', [0, yBase + 0.45, 0.42 * escalaZ], [0, yBase + 0.55, 1.65 * escalaZ]);
+
+    // Cartucho de Tóner (4 colores si es equipo color, azul si es monocromo)
+    const grupoToner = new THREE.Group();
+    if (esColor) {
+        const coloresToner = [0x1e293b, 0x0284c7, 0xdb2777, 0xeab308];
+        coloresToner.forEach((col, idx) => {
+            const cart = crearMallaCAD(new THREE.BoxGeometry(1.56 * escalaX, 0.16, 0.18), col);
+            cart.position.set(0, 0, -0.24 + idx * 0.20);
+            grupoToner.add(cart);
+        });
+    } else {
+        grupoToner.add(crearMallaCAD(new THREE.BoxGeometry(1.56 * escalaX, 0.25, 0.34), 0x3b82f6));
+    }
+    registrarPieza(grupoToner, 'CARTUCHO_TONER', 'Cartucho Tóner', [0, yBase + 0.80, 0.45 * escalaZ], [0, yBase + 1.15, 2.05 * escalaZ]);
+
+    // Unidad de Fusor (Rojo posterior)
+    const grupoFusor = new THREE.Group();
+    grupoFusor.add(crearMallaCAD(new THREE.BoxGeometry(1.58 * escalaX, 0.32, 0.42), 0xef4444));
+    registrarPieza(grupoFusor, 'UNIDAD_FUSOR', 'Unidad Fusor', [0, yBase + 0.58, -0.48 * escalaZ], [0, yBase + 0.78, -1.95 * escalaZ]);
+}
+
+// MODELO 1: SHARP BP-70C55
+function construirSharpBP70C55() {
+    const base = new THREE.Group();
+    [[-0.95, 0.04, 0.85], [0.95, 0.04, 0.85], [-0.95, 0.04, -0.85], [0.95, 0.04, -0.85]].forEach(p => {
+        const pata = crearMallaCAD(new THREE.CylinderGeometry(0.13, 0.15, 0.08, 16), 0x1e293b);
+        pata.position.set(...p);
+        base.add(pata);
+    });
+    grupoEnsamblaje.add(base);
+
+    const grupoBandejas = new THREE.Group();
+    for (let i = 0; i < 4; i++) {
+        const y = i * 0.28;
+        const gaveta = crearMallaCAD(new THREE.BoxGeometry(2.15, 0.26, 1.95), 0x52525b);
+        gaveta.position.set(0, y, 0);
+        grupoBandejas.add(gaveta);
+
+        const manija = crearMallaCAD(new THREE.BoxGeometry(0.58, 0.09, 0.07), 0x3f3f46);
+        manija.position.set(0, y + 0.01, 0.99);
+        grupoBandejas.add(manija);
+    }
+    const cajonDerecho = crearMallaCAD(new THREE.BoxGeometry(1.05, 1.12, 1.85), 0x52525b);
+    cajonDerecho.position.set(1.62, 0.42, 0);
+    grupoBandejas.add(cajonDerecho);
+    registrarPieza(grupoBandejas, 'BANDEJA_PAPEL', '4 Bandejas + Cajón', [0, 0.22, 0], [0, 0.22, 1.35]);
+
+    const grupoCarcasa = new THREE.Group();
+    const cuerpo = crearMallaCAD(new THREE.BoxGeometry(2.18, 1.25, 1.96), 0x52525b, {
+        transparent: true, opacity: 0.25, depthWrite: false, colorBorde: 0x38bdf8, opacidadBorde: 0.45
+    });
+    cuerpo.position.set(0, 1.82, 0);
+    grupoCarcasa.add(cuerpo);
+    materialesCarcasa.push(cuerpo.material);
+
+    const torreFinisher = crearMallaCAD(new THREE.BoxGeometry(1.05, 2.25, 1.85), 0x52525b);
+    torreFinisher.position.set(-1.64, 1.22, 0);
+    grupoCarcasa.add(torreFinisher);
+
+    const bandejaFin1 = crearMallaCAD(new THREE.BoxGeometry(0.85, 0.06, 1.45), 0x71717a);
+    bandejaFin1.position.set(-2.35, 2.05, 0);
+    bandejaFin1.rotation.z = -0.45;
+    grupoCarcasa.add(bandejaFin1);
+
+    const bandejaFin2 = crearMallaCAD(new THREE.BoxGeometry(0.85, 0.06, 1.45), 0x71717a);
+    bandejaFin2.position.set(-2.35, 1.55, 0);
+    bandejaFin2.rotation.z = -0.45;
+    grupoCarcasa.add(bandejaFin2);
+
+    const bypass = crearMallaCAD(new THREE.BoxGeometry(0.95, 0.06, 1.35), 0x71717a);
+    bypass.position.set(1.58, 2.25, 0);
+    bypass.rotation.z = 0.25;
+    grupoCarcasa.add(bypass);
+    grupoEnsamblaje.add(grupoCarcasa);
+
+    const grupoEscaner = new THREE.Group();
+    grupoEscaner.add(crearMallaCAD(new THREE.BoxGeometry(2.20, 0.20, 1.96), 0x27272a));
+    const adf = crearMallaCAD(new THREE.BoxGeometry(2.10, 0.34, 1.82), 0x71717a);
+    adf.position.set(-0.04, 0.26, -0.02);
+    grupoEscaner.add(adf);
+    const guiaADF = crearMallaCAD(new THREE.BoxGeometry(1.15, 0.05, 1.45), 0xa1a1aa);
+    guiaADF.position.set(0.32, 0.45, -0.02);
+    guiaADF.rotation.z = -0.14;
+    grupoEscaner.add(guiaADF);
+    registrarPieza(grupoEscaner, 'ESCANER_ADF', 'Escáner DSPF', [0, 2.55, 0], [0, 3.65, 0]);
+
+    const grupoPanel = new THREE.Group();
+    grupoPanel.add(crearMallaCAD(new THREE.BoxGeometry(0.92, 0.52, 0.10), 0x18181b));
+    const lcd = crearMallaCAD(new THREE.BoxGeometry(0.82, 0.42, 0.03), 0x0ea5e9);
+    lcd.position.set(0, 0, 0.055);
+    grupoPanel.add(lcd);
+    grupoPanel.rotation.x = -0.35;
+    registrarPieza(grupoPanel, 'PANEL_TACTIL', 'Panel 10.1"', [0.35, 2.28, 1.06], [0.35, 2.85, 1.95]);
+
+    agregarInternos(1.0, 1.0, 1.28, true);
+    destinoCamara = new THREE.Vector3(6.2, 4.5, 7.2);
+    destinoTarget = new THREE.Vector3(-0.1, 1.6, 0);
+}
+
+// MODELO 2: SHARP BP-22C25
+function construirSharpBP22C25() {
+    const base = new THREE.Group();
+    [[-0.92, 0.04, 0.85], [0.92, 0.04, 0.85], [-0.92, 0.04, -0.85], [0.92, 0.04, -0.85]].forEach(p => {
+        const pata = crearMallaCAD(new THREE.CylinderGeometry(0.13, 0.15, 0.08, 16), 0x1e293b);
+        pata.position.set(...p);
+        base.add(pata);
+    });
+    grupoEnsamblaje.add(base);
+
+    const grupoBandejas = new THREE.Group();
+    for (let i = 0; i < 4; i++) {
+        const y = i * 0.28;
+        const gaveta = crearMallaCAD(new THREE.BoxGeometry(2.05, 0.26, 1.92), 0x71717a);
+        gaveta.position.set(0, y, 0);
+        grupoBandejas.add(gaveta);
+
+        const manija = crearMallaCAD(new THREE.BoxGeometry(0.55, 0.09, 0.07), 0x52525b);
+        manija.position.set(0, y + 0.01, 0.98);
+        grupoBandejas.add(manija);
+    }
+    registrarPieza(grupoBandejas, 'BANDEJA_PAPEL', '4 Bandejas A4/A3', [0, 0.22, 0], [0, 0.22, 1.35]);
+
+    const grupoCarcasa = new THREE.Group();
+    const cuerpo = crearMallaCAD(new THREE.BoxGeometry(2.08, 1.15, 1.94), 0x94a3b8, {
+        transparent: true, opacity: 0.25, depthWrite: false, colorBorde: 0x38bdf8, opacidadBorde: 0.45
+    });
+    cuerpo.position.set(0, 1.76, 0);
+    grupoCarcasa.add(cuerpo);
+    materialesCarcasa.push(cuerpo.material);
+    grupoEnsamblaje.add(grupoCarcasa);
+
+    const grupoEscaner = new THREE.Group();
+    grupoEscaner.add(crearMallaCAD(new THREE.BoxGeometry(2.10, 0.18, 1.94), 0x3f3f46));
+    const adf = crearMallaCAD(new THREE.BoxGeometry(2.02, 0.28, 1.80), 0x71717a);
+    adf.position.set(0, 0.22, 0);
+    grupoEscaner.add(adf);
+    registrarPieza(grupoEscaner, 'ESCANER_ADF', 'Escáner RSPF', [0, 2.52, 0], [0, 3.60, 0]);
+
+    const grupoPanel = new THREE.Group();
+    grupoPanel.add(crearMallaCAD(new THREE.BoxGeometry(0.78, 0.44, 0.09), 0x18181b));
+    const lcd = crearMallaCAD(new THREE.BoxGeometry(0.66, 0.36, 0.03), 0xf59e0b);
+    lcd.position.set(-0.03, 0, 0.05);
+    grupoPanel.add(lcd);
+    grupoPanel.rotation.x = -0.25;
+    registrarPieza(grupoPanel, 'PANEL_TACTIL', 'Panel 7"', [0.38, 2.25, 1.02], [0.38, 2.80, 1.85]);
+
+    agregarInternos(0.94, 0.96, 1.25, true);
+    destinoCamara = new THREE.Vector3(5.0, 4.0, 5.8);
+    destinoTarget = new THREE.Vector3(0, 1.5, 0);
+}
+
+// MODELO 3: LEXMARK MX711
+function construirLexmarkMX711() {
+    const grupoBandejas = new THREE.Group();
+    for (let i = 0; i < 2; i++) {
+        const y = i * 0.42;
+        const gaveta = crearMallaCAD(new THREE.BoxGeometry(1.75, 0.39, 1.72), 0xe2e8f0, { colorBorde: 0x64748b });
+        gaveta.position.set(0, y, 0);
+        grupoBandejas.add(gaveta);
+
+        const huecoManija = crearMallaCAD(new THREE.BoxGeometry(0.52, 0.10, 0.06), 0xcbd5e1);
+        huecoManija.position.set(0, y - 0.02, 0.87);
+        grupoBandejas.add(huecoManija);
+    }
+    registrarPieza(grupoBandejas, 'BANDEJA_PAPEL', '2 Bandejas Blancas', [0, 0.24, 0], [0, 0.24, 1.25]);
+
+    const grupoCarcasa = new THREE.Group();
+    const cuerpoBlanco = crearMallaCAD(new THREE.BoxGeometry(1.78, 0.95, 1.74), 0xf1f5f9, {
+        transparent: true, opacity: 0.28, depthWrite: false, colorBorde: 0x38bdf8, opacidadBorde: 0.45
+    });
+    cuerpoBlanco.position.set(0, 1.32, 0);
+    grupoCarcasa.add(cuerpoBlanco);
+    materialesCarcasa.push(cuerpoBlanco.material);
+
+    const pilarIzq = crearMallaCAD(new THREE.BoxGeometry(0.28, 0.38, 1.55), 0x334155);
+    pilarIzq.position.set(-0.72, 1.96, -0.05);
+    grupoCarcasa.add(pilarIzq);
+
+    const pilarDer = crearMallaCAD(new THREE.BoxGeometry(0.28, 0.38, 1.55), 0x334155);
+    pilarDer.position.set(0.72, 1.96, -0.05);
+    grupoCarcasa.add(pilarDer);
+    grupoEnsamblaje.add(grupoCarcasa);
+
+    const grupoEscaner = new THREE.Group();
+    const baseEscaner = crearMallaCAD(new THREE.BoxGeometry(1.86, 0.24, 1.78), 0xe2e8f0, { colorBorde: 0x475569 });
+    grupoEscaner.add(baseEscaner);
+
+    const tapaNegraDADF = crearMallaCAD(new THREE.BoxGeometry(1.82, 0.36, 1.68), 0x334155);
+    tapaNegraDADF.position.set(0, 0.28, -0.02);
+    grupoEscaner.add(tapaNegraDADF);
+
+    const bandejaADF = crearMallaCAD(new THREE.BoxGeometry(0.95, 0.05, 1.35), 0x475569);
+    bandejaADF.position.set(0.32, 0.48, -0.02);
+    bandejaADF.rotation.z = -0.15;
+    grupoEscaner.add(bandejaADF);
+    registrarPieza(grupoEscaner, 'ESCANER_ADF', 'Escáner DADF', [0, 2.25, 0], [0, 3.25, 0]);
+
+    const grupoPanel = new THREE.Group();
+    const consolaOscura = crearMallaCAD(new THREE.BoxGeometry(1.45, 0.48, 0.12), 0x1e293b);
+    grupoPanel.add(consolaOscura);
+
+    const pantallaETask = crearMallaCAD(new THREE.BoxGeometry(0.88, 0.38, 0.03), 0xf8fafc);
+    pantallaETask.position.set(-0.20, 0, 0.065);
+    grupoPanel.add(pantallaETask);
+
+    const tecladoFisico = crearMallaCAD(new THREE.BoxGeometry(0.32, 0.36, 0.04), 0x475569);
+    tecladoFisico.position.set(0.46, 0, 0.065);
+    grupoPanel.add(tecladoFisico);
+
+    grupoPanel.rotation.x = -0.32;
+    registrarPieza(grupoPanel, 'PANEL_TACTIL', 'Consola e-Task', [0, 1.62, 0.94], [0, 2.15, 1.75]);
+
+    agregarInternos(0.82, 0.85, 0.92, false);
+    destinoCamara = new THREE.Vector3(4.5, 3.6, 5.2);
+    destinoTarget = new THREE.Vector3(0, 1.35, 0);
+}
+
+// ==================== LÓGICA DE FICHA TÉCNICA Y ENFOQUE ====================
+
+function actualizarFichaTecnica(clave) {
+    const equipoId = document.getElementById('selectorEquipo').value;
+    const eq = CATALOGO_3D[equipoId];
+    if (!eq) return;
+
+    const grupoObj = piezasInteractivas.find(g => g.userData.clave === clave);
+    const numIndice = grupoObj ? grupoObj.userData.indice : '-';
+
+    const info = eq.piezas[clave];
+    const proto = PROTOCOLOS_SERVICIO[clave] || { tiempo: '15 min', pasos: ['Seguir manual técnico del fabricante.'] };
+
+    if (info) {
+        document.getElementById('placeholderPieza').classList.add('d-none');
+        document.getElementById('detallePieza').classList.remove('d-none');
+        document.getElementById('piezaIndiceBadge').textContent = `#${numIndice}`;
+        document.getElementById('piezaNombre').textContent = info.nombre;
+        document.getElementById('piezaPN').textContent = info.numero_parte;
+        document.getElementById('piezaVida').textContent = info.vida_util;
+        document.getElementById('piezaTiempo').textContent = proto.tiempo;
+        document.getElementById('piezaFuncion').textContent = info.funcion;
+        document.getElementById('piezaFallas').textContent = info.fallas;
+
+        const ul = document.getElementById('piezaChecklist');
+        ul.innerHTML = '';
+        proto.pasos.forEach(paso => {
+            const li = document.createElement('li');
+            li.className = 'mb-1';
+            li.textContent = paso;
+            ul.appendChild(li);
+        });
+    }
+}
+
+function enfocarCamaraEnGrupo(grupo) {
+    const box = new THREE.Box3().setFromObject(grupo);
+    const centro = box.getCenter(new THREE.Vector3());
+    destinoTarget = centro.clone();
+
+    const offset = new THREE.Vector3(2.8, 2.1, 3.2);
+    if (grupo.userData.clave === 'TARJETA_LOGICA') offset.set(-3.4, 1.5, 2.0);
+    if (grupo.userData.clave === 'UNIDAD_FUSOR') offset.set(2.6, 2.0, -3.4);
+
+    destinoCamara = centro.clone().add(offset);
+}
+
+// ==================== MODO QUIZ / EVALUACIÓN TÉCNICA ====================
+
+let modoQuizActivo = false;
+let quizIndiceActual = 0;
+let quizAciertos = 0;
+let quizIntentos = 0;
+let quizRespondido = false;
+
+const CASOS_QUIZ = [
+    { clave: 'UNIDAD_FUSOR', texto: 'El cliente reporta que la tinta/tóner se corre al pasar el dedo sobre la hoja impresa y sale un código térmico (ej. H4 / 920).' },
+    { clave: 'UNIDAD_IMAGEN', texto: 'Todas las copias e impresiones salen con puntos negros o líneas repetitivas exactamente cada 94 mm en vertical.' },
+    { clave: 'ESCANER_ADF', texto: 'Al imprimir desde la PC sale perfecto, pero al sacar copias por el alimentador superior aparece una raya negra vertical fija.' },
+    { clave: 'BANDEJA_PAPEL', texto: 'El equipo intenta halar la hoja desde abajo, patina y marca atasco de alimentación sin que el papel suba.' },
+    { clave: 'RODILLO_TRANSF', texto: 'Los colores salen desfasados entre sí o el tóner no se adhiere correctamente al reverso en modo dúplex.' },
+    { clave: 'TARJETA_LOGICA', texto: 'La multifuncional enciende su pantalla pero no responde al comando PING en la red ni procesa trabajos PCL6/PS.' },
+];
+
+function cargarCasoQuiz() {
+    quizRespondido = false;
+    const caso = CASOS_QUIZ[quizIndiceActual % CASOS_QUIZ.length];
+    document.getElementById('quizContador').textContent = `Caso ${(quizIndiceActual % CASOS_QUIZ.length) + 1} de ${CASOS_QUIZ.length}`;
+    document.getElementById('quizEnunciado').textContent = caso.texto;
+    document.getElementById('quizFeedback').classList.add('d-none');
+    document.getElementById('quizPuntaje').textContent = `Aciertos: ${quizAciertos} / ${quizIntentos}`;
+}
+
+document.getElementById('btnModoQuiz').addEventListener('click', () => {
+    modoQuizActivo = !modoQuizActivo;
+    const panel = document.getElementById('panelQuiz');
+    const btn = document.getElementById('btnModoQuiz');
+    if (modoQuizActivo) {
+        panel.classList.remove('d-none');
+        btn.classList.replace('btn-success', 'btn-dark');
+        btn.textContent = '✕ Salir de Evaluación';
+        quizIndiceActual = 0;
+        quizAciertos = 0;
+        quizIntentos = 0;
+        cargarCasoQuiz();
+    } else {
+        panel.classList.add('d-none');
+        btn.classList.replace('btn-dark', 'btn-success');
+        btn.textContent = '🎓 Modo Evaluación';
+    }
+});
+
+document.getElementById('btnSiguienteQuiz').addEventListener('click', () => {
+    quizIndiceActual++;
+    cargarCasoQuiz();
+});
+
+function manejarSeleccionPieza(clave, enfocar = false) {
+    piezasInteractivas.forEach(grupo => {
+        const esElegida = grupo.userData.clave === clave;
+        grupo.traverse(child => {
+            if (child.isMesh) {
+                child.material.emissive.setHex(esElegida ? 0x444444 : 0x000000);
+            }
+        });
+        if (esElegida) {
+            piezaSeleccionada = clave;
+            if (enfocar) enfocarCamaraEnGrupo(grupo);
+        }
+    });
+
+    pinesDOM.forEach(p => {
+        p.el.classList.toggle('activo', p.clave === clave);
+    });
+
+    actualizarFichaTecnica(clave);
+
+    // Evaluar respuesta si está en Modo Quiz
+    if (modoQuizActivo && !quizRespondido) {
+        const caso = CASOS_QUIZ[quizIndiceActual % CASOS_QUIZ.length];
+        const fb = document.getElementById('quizFeedback');
+        fb.classList.remove('d-none');
+        quizRespondido = true;
+        quizIntentos++;
+
+        if (clave === caso.clave) {
+            quizAciertos++;
+            fb.className = 'small fw-bold mt-2 text-success';
+            fb.textContent = '✅ ¡Correcto! Ese es el componente exacto que debes inspeccionar primero.';
+        } else {
+            fb.className = 'small fw-bold mt-2 text-danger';
+            fb.textContent = '❌ Incorrecto. Revisa la ficha técnica a la derecha e intenta con el siguiente caso.';
+        }
+        document.getElementById('quizPuntaje').textContent = `Aciertos: ${quizAciertos} / ${quizIntentos}`;
+    }
+}
+
+// ==================== BUSCADOR DE FALLAS / CÓDIGOS ====================
+
+function buscarFallasEnCatalogo(termino) {
+    piezasSospechosas.clear();
+    const q = termino.trim().toLowerCase();
+    const equipoId = document.getElementById('selectorEquipo').value;
+    const eq = CATALOGO_3D[equipoId];
+
+    if (q.length >= 2 && eq) {
+        Object.entries(eq.piezas).forEach(([clave, info]) => {
+            const textoCompleto = `${info.nombre} ${info.numero_parte} ${info.funcion} ${info.fallas}`.toLowerCase();
+            if (textoCompleto.includes(q)) {
+                piezasSospechosas.add(clave);
+            }
+        });
+    }
+
+    pinesDOM.forEach(p => {
+        p.el.classList.toggle('sospechoso', piezasSospechosas.has(p.clave));
+    });
+
+    if (piezasSospechosas.size === 1) {
+        const unicaClave = Array.from(piezasSospechosas)[0];
+        manejarSeleccionPieza(unicaClave, true);
+    }
+}
+
+document.getElementById('inputBuscarFalla').addEventListener('input', (e) => {
+    buscarFallasEnCatalogo(e.target.value);
+});
+
+document.getElementById('btnLimpiarBusqueda').addEventListener('click', () => {
+    document.getElementById('inputBuscarFalla').value = '';
+    buscarFallasEnCatalogo('');
+});
+
+// ==================== RAYCASTER Y BOTONES DE VISTA ====================
+
+const raycaster = new THREE.Raycaster();
+const mouse = new THREE.Vector2();
+renderizador.domElement.addEventListener('click', (event) => {
+    const rect = renderizador.domElement.getBoundingClientRect();
+    mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+    mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(mouse, camara);
+
+    const mallasObjetivos = [];
+    piezasInteractivas.forEach(g => g.traverse(c => { if (c.isMesh) mallasObjetivos.push(c); }));
+
+    const hits = raycaster.intersectObjects(mallasObjetivos);
+    if (hits.length > 0 && hits[0].object.userData.clavePadre) {
+        manejarSeleccionPieza(hits[0].object.userData.clavePadre, true);
+    }
+});
+
+document.getElementById('btnExplosion').addEventListener('click', (e) => {
+    modoExplosion = !modoExplosion;
+    e.currentTarget.classList.toggle('active', modoExplosion);
+    materialesCarcasa.forEach(mat => {
+        mat.opacity = modoExplosion ? 0.08 : (modoRayosX ? 0.25 : 0.94);
+    });
+});
+
+document.getElementById('btnRayosX').addEventListener('click', (e) => {
+    modoRayosX = !modoRayosX;
+    e.currentTarget.classList.toggle('active', modoRayosX);
+    materialesCarcasa.forEach(mat => {
+        mat.transparent = true;
+        mat.opacity = modoRayosX ? 0.25 : 0.94;
+        mat.depthWrite = !modoRayosX;
+    });
+});
+
+document.getElementById('btnTogglePines').addEventListener('click', (e) => {
+    mostrarPines = !mostrarPines;
+    e.currentTarget.classList.toggle('active', mostrarPines);
+    capaPines.style.display = mostrarPines ? 'block' : 'none';
+});
+
+document.getElementById('btnRutaPapel').addEventListener('click', (e) => {
+    simularPapel = !simularPapel;
+    progresoPapel = 0;
+    e.currentTarget.classList.toggle('active', simularPapel);
+    hojaPapelMesh.visible = simularPapel;
+    document.getElementById('leyendaRutaPapel').classList.toggle('d-none', !simularPapel);
+
+    if (simularPapel && !modoRayosX) {
+        document.getElementById('btnRayosX').click();
+    }
+});
+
+document.getElementById('btnResetCamara').addEventListener('click', () => {
+    cargarEquipoSeleccionado();
+});
+
+function cargarEquipoSeleccionado() {
+    const equipoId = document.getElementById('selectorEquipo').value;
+    const eq = CATALOGO_3D[equipoId];
+    if (!eq) return;
+
+    document.getElementById('badgeMarca').textContent = eq.marca;
+    document.getElementById('tituloModelo').textContent = eq.modelo;
+
+    if (modeloGLBActual) {
+        escena.remove(modeloGLBActual);
+        modeloGLBActual = null;
+    }
+
+    limpiarEnsamblaje();
+
+    if (eq.glb_url) {
+        grupoEnsamblaje.visible = false;
+        const loader = new THREE.GLTFLoader();
+        loader.load(eq.glb_url, (gltf) => {
+            modeloGLBActual = gltf.scene;
+            escena.add(modeloGLBActual);
+        });
+    } else {
+        grupoEnsamblaje.visible = true;
+        const modeloUpper = (eq.marca + ' ' + eq.modelo).toUpperCase();
+        if (modeloUpper.includes('LEXMARK') || modeloUpper.includes('MX711')) {
+            construirLexmarkMX711();
+        } else if (modeloUpper.includes('22C25')) {
+            construirSharpBP22C25();
+        } else {
+            construirSharpBP70C55();
+        }
+    }
+
+    if (piezaSeleccionada) actualizarFichaTecnica(piezaSeleccionada);
+    buscarFallasEnCatalogo(document.getElementById('inputBuscarFalla').value);
+}
+
+document.getElementById('selectorEquipo').addEventListener('change', cargarEquipoSeleccionado);
+cargarEquipoSeleccionado();
+
+window.addEventListener('resize', () => {
+    camara.aspect = contenedor.clientWidth / contenedor.clientHeight;
+    camara.updateProjectionMatrix();
+    renderizador.setSize(contenedor.clientWidth, contenedor.clientHeight);
+});
+
+// ==================== BUCLE DE ANIMACIÓN 60 FPS ====================
+
+const vecTemp = new THREE.Vector3();
+
+function animar() {
+    requestAnimationFrame(animar);
+
+    // 1. Interpolación de piezas (Normal vs Explosionado) y pulso de sospechosas
+    const tiempo = performance.now() * 0.005;
+    piezasInteractivas.forEach(grupo => {
+        const destino = modoExplosion ? grupo.userData.posExplosion : grupo.userData.posNormal;
+        grupo.position.lerp(destino, 0.1);
+
+        if (piezasSospechosas.has(grupo.userData.clave)) {
+            const brillo = (Math.sin(tiempo * 2) + 1) * 0.25;
+            grupo.traverse(c => {
+                if (c.isMesh) c.material.emissive.setRGB(brillo + 0.2, 0, 0);
+            });
+        }
+    });
+
+    // 2. Animación de Ruta del Papel (Bandeja -> Tambor -> Fusor -> Salida)
+    if (simularPapel) {
+        progresoPapel += 0.006;
+        if (progresoPapel > 1) progresoPapel = 0;
+
+        if (progresoPapel < 0.3) {
+            // Sube desde bandeja inferior hacia transferencia/tambor
+            const t = progresoPapel / 0.3;
+            hojaPapelMesh.position.set(0, 0.4 + t * 1.1, 0.55 - t * 0.15);
+            hojaPapelMesh.rotation.x = Math.PI / 2.2;
+            hojaPapelMesh.material.color.setHex(0xffffff);
+        } else if (progresoPapel < 0.65) {
+            // Cruza hacia el fusor posterior
+            const t = (progresoPapel - 0.3) / 0.35;
+            hojaPapelMesh.position.set(0, 1.5 + t * 0.35, 0.4 - t * 0.95);
+            hojaPapelMesh.rotation.x = 0.2;
+            hojaPapelMesh.material.color.setHex(0x38bdf8);
+        } else {
+            // Sale hacia bandeja de salida superior
+            const t = (progresoPapel - 0.65) / 0.35;
+            hojaPapelMesh.position.set(-t * 1.25, 1.85 + t * 0.45, -0.55 + t * 0.45);
+            hojaPapelMesh.rotation.x = 0;
+            hojaPapelMesh.material.color.setHex(0x4ade80);
+        }
+    }
+
+    // 3. Interpolación suave de cámara (Fly-To)
+    if (destinoCamara && destinoTarget) {
+        camara.position.lerp(destinoCamara, 0.08);
+        controles.target.lerp(destinoTarget, 0.08);
+        if (camara.position.distanceTo(destinoCamara) < 0.05) {
+            destinoCamara = null;
+            destinoTarget = null;
+        }
+    }
+
+    controles.update();
+
+    // 4. Proyectar pines 3D a coordenadas de pantalla 2D
+    if (mostrarPines) {
+        const ancho = contenedor.clientWidth;
+        const alto = contenedor.clientHeight;
+        pinesDOM.forEach(item => {
+            vecTemp.setFromMatrixPosition(item.grupo.matrixWorld);
+            vecTemp.project(camara);
+            const x = (vecTemp.x * 0.5 + 0.5) * ancho;
+            const y = (-vecTemp.y * 0.5 + 0.5) * alto;
+            item.el.style.transform = `translate(${x}px, ${y}px)`;
+            item.el.style.display = vecTemp.z < 1 ? 'flex' : 'none';
+        });
+    }
+
+    renderizador.render(escena, camara);
+}
+animar();
+</script>
+{% endblock %}

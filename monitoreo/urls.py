@@ -8,4 +8,5 @@ urlpatterns = [
     path('api/sincronizar/', views.sincronizar_equipo, name='api_sincronizar'),
     path('api/validar-impresion/', views.validar_y_registrar_impresion, name='api_validar_impresion'),
     path('copias/', views.lista_copias, name='lista_copias'),
+    path('visor-tecnico-3d/', views.visor_tecnico_3d, name='visor_tecnico_3d'),
 ]

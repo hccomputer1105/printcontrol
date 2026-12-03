@@ -1,5 +1,6 @@
 from django.contrib import admin
 from .models import Equipo, Impresora, RegistroImpresion, RegistroCopia
+from .models import EquipoTecnico3D, PiezaTecnica3D
 
 
 @admin.register(Equipo)
@@ -28,3 +29,12 @@ class RegistroCopiaAdmin(admin.ModelAdmin):
     list_display = ('impresora', 'usuario_panel', 'cantidad', 'tipo_copia', 'costo_total', 'fecha_registro')
     list_filter = ('empresa', 'tipo_copia', 'fecha_registro')
     search_fields = ('usuario_panel', 'impresora__nombre_cola')
+
+class PiezaInline(admin.TabularInline):
+    model = PiezaTecnica3D
+    extra = 1
+
+@admin.register(EquipoTecnico3D)
+class EquipoTecnico3DAdmin(admin.ModelAdmin):
+    list_display = ('marca', 'modelo', 'activo')
+    inlines = [PiezaInline]
